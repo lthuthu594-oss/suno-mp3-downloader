@@ -1,0 +1,118 @@
+# Suno MP3 Downloader  standalone Android APK build.
+# Runs on GitHub's free runners (public repo, no card, no tokens):
+# builds the Capacitor app in android-app/ and attaches the debug APK to
+# a GitHub Release, so it can be downloaded and installed directly.
+# Triggers on every push to the app source, or manually (Actions  Run).
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Capacitor dependencies
+        run: cd android-app && npm ci
+
+      - name: Sync web assets into the Android project
+        run: cd android-app && npx cap sync android
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 35 and build tools
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Generate launcher icons and splash images
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          cd android-app/android/app/src/main
+          # Launcher icons from the app's own icon.svg (no binary PNGs in the repo).
+          for spec in "mipmap-mdpi:48:108" "mipmap-hdpi:72:162" "mipmap-xhdpi:96:216" "mipmap-xxhdpi:144:324" "mipmap-xxxhdpi:192:432"; do
+            dir="${spec%%:*}"; rest="${spec#*:}"; size="${rest%%:*}"; fg="${rest##*:}"
+            mkdir -p "$dir"
+            rsvg-convert -w "$size" -h "$size" ../../../../www/icon.svg -o "$dir/ic_launcher.png"
+            rsvg-convert -w "$size" -h "$size" ../../../../www/icon.svg -o "$dir/ic_launcher_round.png"
+            rsvg-convert -w "$fg" -h "$fg" ../../../../www/icon.svg -o "$dir/ic_launcher_foreground.png"
+          done
+          # Splash screens: solid dark PNGs (the app theme colour), generated
+          # with pure-Python so no image tooling is needed.
+          python3 - << 'PY'
+          import struct, zlib
+          def png(w, h, rgb):
+              def chunk(t, data):
+                  c = t + data
+                  return struct.pack('>I', len(data)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
+              raw = b''.join(b'\x00' + bytes(rgb) * w for _ in range(h))
+              return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+                      + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+          dark = (10, 6, 24)  # #0a0618, the app background
+          import os
+          for d, (w, h) in {
+              'drawable': (512, 512),
+              'drawable-land-mdpi': (1280, 720), 'drawable-land-hdpi': (1280, 720),
+              'drawable-land-xhdpi': (1280, 720), 'drawable-land-xxhdpi': (1280, 720),
+              'drawable-land-xxxhdpi': (1280, 720),
+              'drawable-port-mdpi': (720, 1280), 'drawable-port-hdpi': (720, 1280),
+              'drawable-port-xhdpi': (720, 1280), 'drawable-port-xxhdpi': (720, 1280),
+              'drawable-port-xxxhdpi': (720, 1280),
+          }.items():
+              os.makedirs(d, exist_ok=True)
+              open(os.path.join(d, 'splash.png'), 'wb').write(png(w, h, dark))
+          print('splash PNGs written')
+          PY
+
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.14.3
+
+      - name: Build debug APK
+        run: cd android-app/android && gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp android-app/android/app/build/outputs/apk/debug/app-debug.apk Suno-MP3-Downloader.apk && ls -la Suno-MP3-Downloader.apk
+
+      - name: Upload APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Suno-MP3-Downloader-apk
+          path: Suno-MP3-Downloader.apk
+
+      - name: Publish GitHub Release with the APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-build-${{ github.run_number }}
+          name: Suno MP3 Downloader APK (build ${{ github.run_number }})
+          body: |
+            Standalone Android app  no server, no account, no login, no API key.
+            Paste a Suno link, download the MP3 to your Downloads folder.
+            Install: download Suno-MP3-Downloader.apk on your phone and open it
+            (allow "Install unknown apps" for your browser/files app if asked).
+            This is a debug-signed build for personal use.
+          files: Suno-MP3-Downloader.apk
