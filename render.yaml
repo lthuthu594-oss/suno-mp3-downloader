@@ -1,0 +1,10 @@
+# Render Blueprint — creates the free web service from this repo.
+# Plan stays free; no card is required. Free services spin down after
+# 15 minutes idle and take ~1 minute to wake on the next request.
+services:
+  - type: web
+    name: suno-mp3-downloader
+    env: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health

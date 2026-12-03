@@ -1,0 +1,14 @@
+{
+  "description": "Suno MP3 Downloader \u2014 account-free. No Suno account, login, API key or token required. Downloads via the yadown.ru public API (lyric-video to MP3), with Suno-direct fallbacks.",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "suno-mp3-downloader",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "type": "commonjs",
+  "version": "3.0.0"
+}
