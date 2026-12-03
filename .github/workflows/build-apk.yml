@@ -51,14 +51,18 @@ jobs:
       - name: Generate launcher icons and splash images
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
-          cd android-app/android/app/src/main
+          # NOTE: cd into res/  Android resources (mipmap-*, drawable-*)
+          # live under src/main/res/, not src/main/. Generating into src/main/
+          # puts the PNGs where AAPT2 never looks, causing
+          # "resource drawable/splash not found" at processDebugResources.
+          cd android-app/android/app/src/main/res
           # Launcher icons from the app's own icon.svg (no binary PNGs in the repo).
           for spec in "mipmap-mdpi:48:108" "mipmap-hdpi:72:162" "mipmap-xhdpi:96:216" "mipmap-xxhdpi:144:324" "mipmap-xxxhdpi:192:432"; do
             dir="${spec%%:*}"; rest="${spec#*:}"; size="${rest%%:*}"; fg="${rest##*:}"
             mkdir -p "$dir"
-            rsvg-convert -w "$size" -h "$size" ../../../../www/icon.svg -o "$dir/ic_launcher.png"
-            rsvg-convert -w "$size" -h "$size" ../../../../www/icon.svg -o "$dir/ic_launcher_round.png"
-            rsvg-convert -w "$fg" -h "$fg" ../../../../www/icon.svg -o "$dir/ic_launcher_foreground.png"
+            rsvg-convert -w "$size" -h "$size" ../../../../../www/icon.svg -o "$dir/ic_launcher.png"
+            rsvg-convert -w "$size" -h "$size" ../../../../../www/icon.svg -o "$dir/ic_launcher_round.png"
+            rsvg-convert -w "$fg" -h "$fg" ../../../../../www/icon.svg -o "$dir/ic_launcher_foreground.png"
           done
           # Splash screens: solid dark PNGs (the app theme colour), generated
           # with pure-Python so no image tooling is needed.
