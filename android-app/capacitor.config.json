@@ -1,7 +1,12 @@
 {
-  "appId": "com.suno.mp3downloader",
+  "appId": "com.suno.mp3downloader.app",
   "appName": "Suno MP3 Downloader",
   "webDir": "www",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  },
   "android": {
     "allowMixedContent": false
   }

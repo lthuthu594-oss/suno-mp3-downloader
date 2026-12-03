@@ -20,12 +20,43 @@ function fmtDuration(sec) {
   const s = Math.round(sec);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-async function fetchWithTimeout(url, opts = {}, ms = 20000) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
-  try { return await fetch(url, { ...opts, signal: ctrl.signal, redirect: 'follow' }); }
-  finally { clearTimeout(t); }
+const CapHttp = CapPlugins.CapacitorHttp || null;
+// Native HTTP via CapacitorHttp — runs natively, so the WebView's CORS rules
+// do not apply (yadown and Suno do not send Access-Control-Allow-Origin, so a
+// plain WebView fetch to them is blocked). CapacitorHttp must be enabled in
+// capacitor.config.json (plugins.CapacitorHttp.enabled). Binary responses come
+// back base64-encoded; JSON responses come back already parsed.
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
 }
+async function nativeHttp(url, { method = 'GET', headers = {}, data = undefined, responseType = undefined, timeout = 30000 } = {}) {
+  if (!CapHttp) throw new Error('CapacitorHttp is not available');
+  const opts = { url, method, headers, connectTimeout: timeout, readTimeout: timeout };
+  if (data !== undefined) opts.data = data;
+  if (responseType) opts.responseType = responseType;
+  const res = await CapHttp.request(opts);
+  const status = res.status;
+  const payload = res.data;
+  const bytes = (responseType === 'arraybuffer' || responseType === 'blob') && typeof payload === 'string'
+    ? base64ToBytes(payload) : null;
+  return {
+    ok: status >= 200 && status < 300, status, url: res.url || url,
+    data: payload,
+    text: async () => (typeof payload === 'string' ? payload : JSON.stringify(payload ?? '')),
+    json: async () => (typeof payload === 'object' && payload !== null ? payload : JSON.parse(payload || '{}')),
+    bytes: () => bytes
+  };
+}
+// The MP3 file itself is never pulled into JS. Earlier attempts did that
+// (CapacitorHttp arraybuffer, then Filesystem downloadFile + readFileInChunks)
+// and the download still failed on the phone: a multi-MB file has to cross
+// the JS bridge as base64, and Android drops bridge messages near the ~1 MB
+// Binder limit. The native Mp3Saver plugin now downloads the file straight
+// to disk, validates it, and publishes it to Downloads in one call — only a
+// small JSON result comes back to JS. See downloadAndSaveNative below.
 function parseOg(html) {
   const out = {};
   const get = (prop) => {
@@ -55,15 +86,17 @@ async function extractIdNative(raw) {
   const s = u.pathname.match(/^\/s\/([A-Za-z0-9_-]+)/);
   if (s) {
     try {
-      const r = await fetchWithTimeout(u.href, { headers: { 'User-Agent': UA_NATIVE, Accept: 'text/html' } }, 15000);
+      const r = await nativeHttp(u.href, { headers: { 'User-Agent': UA_NATIVE, Accept: 'text/html' }, timeout: 15000 });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const finalUrl = r.url || u.href;
       const fm = finalUrl.match(UUID_RE);
       if (fm) return { id: fm[0].toLowerCase(), canonicalUrl: finalUrl };
-      const html = await r.text();
-      const hm = html.match(UUID_RE);
-      if (hm) return { id: hm[0].toLowerCase(), canonicalUrl: finalUrl };
+      // A valid short link redirects to /song/<uuid>. If we landed anywhere
+      // else (e.g. the homepage for an unknown code), do NOT scan the page
+      // for a UUID — that page is a feed and the first UUID in it would be
+      // some other song entirely. Report it instead.
       return { error: 'That short link did not resolve to a song on Suno. Open it in your browser and copy the full suno.com/song/… address it lands on.' };
-    } catch (e) { return { error: 'Could not follow that short link (' + (e.name === 'AbortError' ? 'timed out' : 'network error') + '). Check your connection and try again.' }; }
+    } catch (e) { return { error: 'Could not follow that short link (network error). Check your connection and try again.' }; }
   }
   if (u.pathname.startsWith('/playlist/') || u.pathname.startsWith('/@')) return { error: 'That is a playlist / profile link, not a single song. Open one song on Suno and copy its suno.com/song/… link.' };
   return { error: 'Could not find a song ID in that link. It should look like suno.com/song/9f84e7c7-bb9b-4646-b9a6-9b06f37470f5 or suno.com/s/…' };
@@ -75,8 +108,8 @@ async function resolveSongNative(raw) {
   const id = ex.id;
   const canonicalUrl = ex.canonicalUrl || `https://suno.com/song/${id}`;
   try {
-    const r = await fetchWithTimeout(`https://studio-api.prod.suno.com/api/clip/${id}`,
-      { headers: { 'User-Agent': UA_NATIVE, Accept: 'application/json' } }, 15000);
+    const r = await nativeHttp(`https://studio-api.prod.suno.com/api/clip/${id}`,
+      { headers: { 'User-Agent': UA_NATIVE, Accept: 'application/json' }, timeout: 15000 });
     if (r.status === 404) return { ok: false, error: 'Suno could not find that song. It may be private, deleted, or still generating.' };
     if (!r.ok) return { ok: false, error: `Suno returned HTTP ${r.status} for this song. Try again in a moment.` };
     const clip = await r.json();
@@ -100,15 +133,15 @@ async function resolveSongNative(raw) {
     };
   } catch (e) {
     try {
-      const r = await fetchWithTimeout(canonicalUrl, { headers: { 'User-Agent': UA_NATIVE, Accept: 'text/html' } }, 15000);
-      if (!r.ok) return { ok: false, error: 'Could not reach Suno (' + (e.name === 'AbortError' ? 'timed out' : 'network error') + '). Check your connection and try again.' };
+      const r = await nativeHttp(canonicalUrl, { headers: { 'User-Agent': UA_NATIVE, Accept: 'text/html' }, timeout: 15000 });
+      if (!r.ok) return { ok: false, error: 'Could not reach Suno (network error). Check your connection and try again.' };
       const html = await r.text();
       const og = parseOg(html);
       const title = og.title || (og.pageTitle ? og.pageTitle.split(' by ')[0] : null);
       if (!title) return { ok: false, error: 'Suno did not return song data for that link. Try again in a moment.' };
       const artist = og.pageTitle && og.pageTitle.includes(' by ') ? og.pageTitle.split(' by ')[1].split(' | ')[0] : 'Unknown artist';
       return { ok: true, clip: null, song: { id, title, artist, handle: null, duration: null, durationFormatted: null, cover: og.image || null, coverSmall: og.image || null, tags: null, model: null, createdAt: null, isPublic: null, playCount: null, canonicalUrl, sunoUrl: canonicalUrl, videoUrl: null, mediaUrls: [], previewUrl: null, previewContentType: null } };
-    } catch (e2) { return { ok: false, error: 'Could not reach Suno (' + (e2.name === 'AbortError' ? 'timed out' : 'network error') + '). Check your connection and try again.' }; }
+    } catch (e2) { return { ok: false, error: 'Could not reach Suno (network error). Check your connection and try again.' }; }
   }
 }
 // Port of server.js probeMp3DurationBuffer: pure-JS MP3 duration, no ffmpeg.
@@ -138,13 +171,12 @@ function probeMp3DurationBuffer(buf) {
 async function yadownPostNative(path, body) {
   for (let i = 0; i < 4; i++) {
     try {
-      const r = await fetchWithTimeout(YADOWN + path, {
+      const r = await nativeHttp(YADOWN + path, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': UA_NATIVE, Origin: YADOWN, Referer: YADOWN + '/en/' },
-        body: JSON.stringify(body)
-      }, 120000);
-      const text = await r.text();
+        data: body, timeout: 120000
+      });
       if (!r.ok) { if (i < 3) await nativeSleep(3000); continue; }
-      return { ok: true, json: JSON.parse(text) };
+      return { ok: true, json: await r.json() };
     } catch (e) { if (i < 3) await nativeSleep(3000); }
   }
   return { ok: false };
@@ -158,41 +190,42 @@ function arrayBufferToBase64(buf) {
 }
 // Native save: validate (magic bytes + size + duration), stage in the app
 // cache in 768 KiB base64 chunks, then publish to Downloads via Mp3Saver.
-async function saveMp3Native(i, bytes) {
+// Native download + save: one plugin call downloads the MP3 straight to
+// disk, validates it (MP3 magic bytes + size), reads its duration, and
+// publishes it to Downloads. Returns {ok:true} on success, or {ok:false,
+// reason} with the plugin's own specific error (HTTP status included).
+// The filename keeps the original title — only characters Android forbids
+// in a filename are stripped, so Burmese and other Unicode titles survive.
+async function downloadAndSaveNative(i, url) {
   const q = queue[i]; const s = q.song;
-  if (!bytes || bytes.length < 1000) return { ok: false, reason: 'Downloaded file is too small to be an MP3.' };
-  const head = bytes.slice(0, 4);
-  const isMp3 = (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
-  if (!isMp3) return { ok: false, reason: 'Downloaded file is not a valid MP3 (failed magic-byte check). Nothing was saved.' };
-  const dur = probeMp3DurationBuffer(bytes);
-  if (!dur || dur <= 0) return { ok: false, reason: 'MP3 bytes present but no playable duration was found. Nothing was saved.' };
   const filename = s.title.replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) + '.mp3';
+  const saver = CapPlugins.Mp3Saver;
+  if (!saver || !saver.downloadMp3) return { ok: false, reason: 'The app is missing its file-saving plugin. Nothing was saved.' };
   try {
-    const fs = CapPlugins.Filesystem;
-    const saver = CapPlugins.Mp3Saver;
-    if (!fs || !saver) return { ok: false, reason: 'The app is missing its file-saving plugin. Nothing was saved.' };
-    const CHUNK = 768 * 1024; // multiple of 3, so base64 stays valid per chunk
-    for (let off = 0; off < bytes.length; off += CHUNK) {
-      const part = bytes.slice(off, off + CHUNK);
-      const b64 = arrayBufferToBase64(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
-      if (off === 0) await fs.writeFile({ path: 'suno-download.mp3', directory: 'CACHE', data: b64 });
-      else await fs.appendFile({ path: 'suno-download.mp3', directory: 'CACHE', data: b64 });
-      q.progress = 80 + Math.round(off / bytes.length * 15); renderQueue();
+    const r = await saver.downloadMp3({ url, fileName: filename, userAgent: UA_NATIVE,
+      // The native plugin fetches this cover and embeds it into the MP3
+      // as an ID3v2.3 APIC (Front Cover) frame, so Telegram and music
+      // players show the artwork. Title/artist are the fallback if the
+      // MP3's own tag has none.
+      coverUrl: s.cover || null, title: s.title || null, artist: s.artist || null });
+    const bytes = r && r.bytes ? r.bytes : 0;
+    // Preview player uses the downloaded MP3 itself. The plugin keeps a
+    // cached copy; convertFileSrc serves it to the player as a local URL,
+    // so the player shows the real duration and supports seeking.
+    if (q.audioUrl && q.audioUrl.startsWith('blob:')) { try { URL.revokeObjectURL(q.audioUrl); } catch {} }
+    if (r && r.cachePath && window.Capacitor && window.Capacitor.convertFileSrc) {
+      q.audioUrl = window.Capacitor.convertFileSrc(r.cachePath);
     }
-    const uri = await fs.getUri({ path: 'suno-download.mp3', directory: 'CACHE' });
-    await saver.saveMp3({ sourceUri: uri.uri, fileName: filename });
-    try { await fs.deleteFile({ path: 'suno-download.mp3', directory: 'CACHE' }); } catch {}
-    // Preview player uses the downloaded MP3 itself (same as the web app).
-    if (q.audioUrl) { try { URL.revokeObjectURL(q.audioUrl); } catch {} }
-    q.audioUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
-    q.song.duration = dur; q.song.durationFormatted = fmtDuration(dur);
-    addHistory(s, bytes.length);
-    q.note = `Saved “${filename}” (${(bytes.length / 1048576).toFixed(1)} MB) to your Downloads folder. You can play it in the player above.`;
+    const dur = r && r.durationMs ? r.durationMs / 1000 : null;
+    if (dur && dur > 0) { q.song.duration = dur; q.song.durationFormatted = fmtDuration(dur); }
+    addHistory(s, bytes);
+    const coverNote = r && r.coverEmbedded ? ' Cover artwork embedded.' : '';
+    q.note = `Saved “${filename}” (${(bytes / 1048576).toFixed(1)} MB) to your Downloads folder. You can play it in the player above.${coverNote}`;
     q.noteKind = ''; q.downloading = false; q.progress = null; renderQueue();
     setStatus(`Downloaded “${s.title}” as MP3.`, 'ok');
     return { ok: true };
   } catch (e) {
-    return { ok: false, reason: 'Could not save the MP3 to this phone: ' + (e && e.message ? e.message : String(e)) };
+    return { ok: false, reason: e && e.message ? e.message : String(e) };
   }
 }
 // Native download: yadown first (same as the server), then Suno-direct MP3
@@ -201,47 +234,53 @@ async function downloadSongNative(i) {
   const q = queue[i]; if (!q) return;
   const s = q.song;
   q.downloading = true; q.progress = 5; q.note = 'Getting the MP3 — this can take up to a minute…'; q.noteKind = ''; renderQueue();
-  const fail = (msg) => { q.note = msg; q.noteKind = 'error'; q.downloading = false; q.progress = null; renderQueue(); setStatus('Download failed — see the message on the song card.', 'error'); };
+  // Every step records its real outcome, so a failure shows exactly what
+  // was tried and where it stopped instead of a generic message.
+  const steps = [];
+  const fail = (msg) => {
+    q.note = msg + (steps.length ? ' (' + steps.join(' · ') + ')' : '');
+    q.noteKind = 'error'; q.downloading = false; q.progress = null; renderQueue();
+    setStatus('Download failed — see the message on the song card.', 'error');
+  };
+  // Detect a missing file-saving plugin ONCE, before any download attempt,
+  // instead of repeating the same error for every fallback.
+  const saver = CapPlugins.Mp3Saver;
+  if (!saver || !saver.downloadMp3) {
+    fail('Download failed — the app’s file-saving plugin is not available in this build. No file was created.');
+    return;
+  }
   const pageUrl = s.canonicalUrl || `https://suno.com/song/${s.id}`;
   const res = await yadownPostNative('/api/resolve', { url: pageUrl });
   if (res.ok && res.json.canConvert !== false) {
+    steps.push('yadown: song found');
     for (let round = 0; round < 2; round++) {
       const prep = await yadownPostNative('/api/prepare', { url: pageUrl, format: 'mp3' });
-      if (!prep.ok) break;
+      if (!prep.ok) { steps.push('prepare: HTTP ' + prep.status); break; }
       const token = prep.json && prep.json.token;
-      if (!token) break;
+      if (!token) { steps.push('prepare: no token'); break; }
       q.progress = 45; q.note = 'Converting the song to MP3…'; renderQueue();
-      let bytes = null;
+      let saved = null;
       for (let a = 0; a < 5; a++) {
-        try {
-          const r = await fetchWithTimeout(`${YADOWN}/api/file/${token}`, { headers: { 'User-Agent': UA_NATIVE } }, 180000);
-          if (!r.ok) { if (a < 4) await nativeSleep(4000); continue; }
-          bytes = new Uint8Array(await r.arrayBuffer());
-          break;
-        } catch (e) { if (a < 4) await nativeSleep(4000); }
+        saved = await downloadAndSaveNative(i, `${YADOWN}/api/file/${token}`);
+        if (saved.ok) return;
+        steps.push('file: ' + saved.reason);
+        if (a < 4) await nativeSleep(4000);
       }
-      if (!bytes) continue; // re-prepare once, token may have expired
-      q.progress = 75; renderQueue();
-      const saved = await saveMp3Native(i, bytes);
-      if (saved.ok) return;
-      if (saved.reason && saved.reason.startsWith('Could not save')) { fail(saved.reason); return; }
-      break; // file failed validation — try the Suno-direct MP3s below
+      if (saved && saved.reason && saved.reason.startsWith('Mp3Saver: the downloaded file is not an MP3')) break;
+      continue; // re-prepare once, token may have expired
     }
+  } else {
+    steps.push('yadown resolve: ' + (res.ok ? 'not convertible' : 'HTTP ' + res.status));
   }
   const candidates = [];
   for (const m of (s.mediaUrls || [])) if (m && m.contentType === 'mp3' && m.url) candidates.push(m.url);
   candidates.push(`https://cdn1.suno.ai/${s.id}.mp3`);
   for (const url of [...new Set(candidates)]) {
-    try {
-      const r = await fetchWithTimeout(url, { headers: { 'User-Agent': UA_NATIVE } }, 60000);
-      if (!r.ok) continue;
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const saved = await saveMp3Native(i, bytes);
-      if (saved.ok) return;
-      if (saved.reason && saved.reason.startsWith('Could not save')) { fail(saved.reason); return; }
-    } catch (e) { /* try the next candidate */ }
+    const saved = await downloadAndSaveNative(i, url);
+    if (saved.ok) return;
+    steps.push('suno direct: ' + saved.reason);
   }
-  fail('Download failed — this song could not be downloaded without signing in to Suno. No file was created.');
+  fail('Download failed — this song could not be downloaded. No file was created.');
 }
 const $ = (s) => document.querySelector(s);
 const urlInput = $('#urlInput'), statusEl = $('#status'), progressEl = $('#progress'),
@@ -365,7 +404,7 @@ queueEl.addEventListener('click', async (e) => {
   const i = Number(btn.dataset.i);
   const q = queue[i];
   if (!q) return;
-  if (btn.dataset.act === 'remove') { if (q.audioUrl) { try { URL.revokeObjectURL(q.audioUrl); } catch {} } queue.splice(i, 1); renderQueue(); return; }
+  if (btn.dataset.act === 'remove') { if (q.audioUrl && q.audioUrl.startsWith('blob:')) { try { URL.revokeObjectURL(q.audioUrl); } catch {} } queue.splice(i, 1); renderQueue(); return; }
   if (btn.dataset.act === 'download') await downloadSong(i);
 });
 
@@ -424,7 +463,7 @@ async function saveMp3Response(i, r) {
   const filename = s.title.replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) + '.mp3';
   // Keep one object URL for both the download and the player: the preview
   // player now plays the downloaded MP3 itself, not Suno's gated stream.
-  if (q.audioUrl) { try { URL.revokeObjectURL(q.audioUrl); } catch {} }
+  if (q.audioUrl && q.audioUrl.startsWith('blob:')) { try { URL.revokeObjectURL(q.audioUrl); } catch {} }
   const url = URL.createObjectURL(blob);
   q.audioUrl = url;
   const a = document.createElement('a');
@@ -477,7 +516,7 @@ if (!IS_NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register
 // server file conversion — the app has no server to run them on).
 if (IS_NATIVE) {
   document.body.classList.add('native-app');
-  const installBtn = $('#installBtn'); if (installBtn) installBtn.style.display = 'none';
+  const installBtn = $('#installBtn'); if (installBtn) installBtn.remove();
   const toneBtn = $('#testToneBtn'); if (toneBtn && toneBtn.closest('.row')) toneBtn.closest('.row').style.display = 'none';
   const convertBtn = $('#convertBtn'); if (convertBtn && convertBtn.closest('section')) convertBtn.closest('section').style.display = 'none';
 }
