@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0618">
+<meta name="description" content="Suno MP3 Downloader — resolve a Suno song link, see the real title, cover, artist and duration, and download the MP3. No account, no login, no API key.">
+<title>Suno MP3 Downloader</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo" aria-hidden="true">♪</div>
+  <div>
+    <h1>Suno MP3 Downloader</h1>
+    <p class="sub">Paste a Suno link. Get the real song. Download the MP3 — no account needed.</p>
+  </div>
+  <button id="installBtn" class="ghost small" type="button">Install app</button>
+</header>
+
+<main>
+  <section class="card hero">
+    <label class="field-label" for="urlInput">Suno song link</label>
+    <div class="input-row">
+      <input id="urlInput" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+        placeholder="https://suno.com/song/…  or  https://suno.com/s/…" aria-label="Suno song link">
+      <button id="pasteBtn" class="btn secondary" type="button">Paste</button>
+      <button id="resolveBtn" class="btn primary" type="button">Get song</button>
+    </div>
+    <p class="hint">Auto-detects as soon as you paste. Works with <code>suno.com/song/…</code>, <code>suno.com/s/…</code> short links, <code>suno.com/hook/…</code> and a raw song ID. One link at a time — add each song to the queue below for multiple downloads.</p>
+    <label class="check"><input type="checkbox" id="ownCheck"> <span>I own this song or have permission to download it, for personal use.</span></label>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <div id="progress" class="progress hidden"><div class="bar"></div></div>
+  </section>
+
+  <section id="queueSection" class="card hidden">
+    <div class="section-head"><h2>Queue</h2><span id="queueCount" class="count"></span></div>
+    <div id="queue"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>How the download works</h2></div>
+    <ol class="how">
+      <li><strong>Resolve</strong> — the app fetches the song's real title, artist, cover and duration from Suno. No account, no login, no API key.</li>
+      <li><strong>Download MP3</strong> — the app first uses a free public downloader service (yadown.ru) that converts the song's publicly shared lyric video to MP3, and falls back to Suno's public MP3 files. The first file that validates as real audio is saved as <code>&lt;Original Title&gt;.mp3</code> in your Downloads folder. After it downloads, the player above plays that MP3 file.</li>
+      <li><strong>If Suno blocks it</strong> — the card shows exactly what was tried and why it failed, and no file is created. Suno now serves most audio behind signed / encrypted streams, so some songs cannot be downloaded without signing in to Suno. This app never saves a fake file instead.</li>
+    </ol>
+    <p class="fine">Use only for songs you own or have permission to download, for personal use. See README and TESTING.md for the full test log, including which public methods were tried and what Suno returned.</p>
+    <div class="row">
+      <button id="testToneBtn" class="btn ghost" type="button">Test download plumbing (3-sec tone)</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>Convert a file you own to MP3</h2></div>
+    <p class="fine">Have an authorized WAV / M4A / OGG / FLAC file of your own? Upload it and this server converts it to MP3 (192 kbps) with ffmpeg — the same conversion used when a download returns MP4 or WAV.</p>
+    <div class="row"><input id="convertFile" type="file" accept="audio/*,.wav,.m4a,.ogg,.flac,.mp3" aria-label="Audio file to convert">
+    <button id="convertBtn" class="btn secondary" type="button">Convert to MP3</button></div>
+    <p id="convertStatus" class="fine"></p>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>Download history</h2><button id="clearHistoryBtn" class="btn danger small" type="button">Clear History</button></div>
+    <div id="history"></div>
+    <p id="historyEmpty" class="fine">No downloads yet. Successful MP3 downloads are listed here (title, date, size).</p>
+  </section>
+</main>
+
+<footer><p>Suno MP3 Downloader · Use only for songs you own or have permission to download. Suno is a trademark of Suno, Inc. — this app is not affiliated with Suno.</p></footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

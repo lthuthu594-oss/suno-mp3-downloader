@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Suno MP3 Downloader</string>
+    <string name="title_activity_main">Suno MP3 Downloader</string>
+    <string name="package_name">com.suno.mp3downloader</string>
+    <string name="custom_url_scheme">com.suno.mp3downloader</string>
+</resources>

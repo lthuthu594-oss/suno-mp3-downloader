@@ -1,0 +1,8 @@
+{
+  "appId": "com.suno.mp3downloader",
+  "appName": "Suno MP3 Downloader",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  }
+}
