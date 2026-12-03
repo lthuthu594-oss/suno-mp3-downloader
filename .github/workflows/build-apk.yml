@@ -87,13 +87,12 @@ jobs:
           print('splash PNGs written')
           PY
 
-      - name: Set up Gradle 8.14.3
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.14.3
-
       - name: Build debug APK
-        run: cd android-app/android && gradle assembleDebug --no-daemon --stacktrace
+        # Use the project's own Gradle wrapper (8.11.1, the version Capacitor
+        # generated) instead of a separately installed Gradle: the wrapper
+        # downloads its own distribution, so no shared Gradle cache from a
+        # previous failed run can poison this build.
+        run: cd android-app/android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Rename APK
         run: cp android-app/android/app/build/outputs/apk/debug/app-debug.apk Suno-MP3-Downloader.apk && ls -la Suno-MP3-Downloader.apk
